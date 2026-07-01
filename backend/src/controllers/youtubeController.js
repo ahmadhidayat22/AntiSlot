@@ -1,6 +1,9 @@
 const { Platform, Detection, ActivityLog } = require('../models');
 const youtubeService = require('../services/youtubeService');
-const { analyzeText } = require('../services/spamAnalyzer');
+const spamPredictor = require('../services/spamPredictionService');
+
+// Chunk size for batch prediction to avoid overwhelming the ML API
+const BATCH_CHUNK_SIZE = 50;
 
 /**
  * @desc    Initiate YouTube OAuth flow
@@ -214,9 +217,74 @@ const getComments = async (req, res, next) => {
             pageToken || null
         );
 
+        // Fetch existing detections from database for this video
+        const existingDetections = await Detection.findAll({
+            where: { userId: req.user.id, videoId, platform: 'youtube' }
+        });
+
+        // Build a map of commentId -> detection for quick lookup
+        const detectionMap = {};
+        existingDetections.forEach(d => {
+            detectionMap[d.commentId] = d;
+        });
+
+        const hasBeenScanned = existingDetections.length > 0;
+
+        // Merge comments with existing detection data
+        const commentsWithDetections = result.comments.map(c => {
+            const detection = detectionMap[c.commentId];
+            if (detection) {
+                return {
+                    ...c,
+                    analysis: {
+                        isSpam: true,
+                        label: 'SPAM',
+                        confidence: detection.confidence,
+                        probability: detection.confidence / 100,
+                        text: c.text,
+                        cleanedText: '',
+                        threshold: 0.5
+                    },
+                    detectionId: detection.id,
+                    detectionStatus: detection.status
+                };
+            }
+            return {
+                ...c,
+                analysis: hasBeenScanned ? {
+                    isSpam: false,
+                    label: 'NOT_SPAM',
+                    confidence: 0,
+                    probability: 0,
+                    text: c.text,
+                    cleanedText: '',
+                    threshold: 0.5
+                } : null
+            };
+        });
+
+        // Calculate stats from existing detections
+        const batchStats = hasBeenScanned ? {
+            total: result.comments.length,
+            spamCount: Object.keys(detectionMap).filter(id =>
+                result.comments.some(c => c.commentId === id)
+            ).length,
+            spamPercentage: result.comments.length > 0
+                ? Math.round((Object.keys(detectionMap).filter(id =>
+                    result.comments.some(c => c.commentId === id)
+                ).length / result.comments.length) * 100)
+                : 0
+        } : null;
+
         res.json({
             success: true,
-            data: result
+            data: {
+                comments: commentsWithDetections,
+                nextPageToken: result.nextPageToken,
+                totalResults: result.totalResults,
+                hasBeenScanned,
+                batchStats
+            }
         });
     } catch (error) {
         next(error);
@@ -224,7 +292,120 @@ const getComments = async (req, res, next) => {
 };
 
 /**
- * @desc    Scan video comments for spam
+ * @desc    Get comments with spam analysis for a video
+ * @route   GET /api/youtube/comments/:videoId/analyze
+ * @access  Private
+ */
+const getCommentsWithAnalysis = async (req, res, next) => {
+    try {
+        const { videoId } = req.params;
+        const { pageToken, limit = 50 } = req.query;
+
+        const platform = await Platform.findOne({
+            where: { userId: req.user.id, type: 'youtube', isActive: true }
+        });
+
+        if (!platform) {
+            return res.status(404).json({
+                success: false,
+                message: 'YouTube not connected'
+            });
+        }
+
+        await setupCredentials(platform);
+
+        // Fetch comments from YouTube
+        const result = await youtubeService.getComments(
+            videoId,
+            parseInt(limit),
+            pageToken || null
+        );
+
+        // Guard: if no comments, return early
+        if (!result.comments || result.comments.length === 0) {
+            return res.json({
+                success: true,
+                data: {
+                    comments: [],
+                    nextPageToken: result.nextPageToken,
+                    totalResults: result.totalResults,
+                    batchStats: { total: 0, spamCount: 0, spamPercentage: 0 }
+                }
+            });
+        }
+
+        // Batch analyze comments via ML API (chunked)
+        const texts = result.comments.map(c => c.text).filter(t => t && t.trim().length > 0);
+        const prediction = await spamPredictor.predictBatchChunked(texts, BATCH_CHUNK_SIZE);
+
+        // Merge comment data with analysis results
+        let predIndex = 0;
+        const commentsWithAnalysis = result.comments.map((comment) => {
+            if (comment.text && comment.text.trim().length > 0) {
+                return { ...comment, analysis: prediction.results[predIndex++] || null };
+            }
+            return { ...comment, analysis: null };
+        });
+
+        // Save spam detections to database (skip duplicates)
+        const spamComments = commentsWithAnalysis.filter(c => c.analysis?.isSpam);
+        let newDetectionsCount = 0;
+
+        for (const spam of spamComments) {
+            const [detection, created] = await Detection.findOrCreate({
+                where: {
+                    commentId: spam.commentId,
+                    userId: req.user.id
+                },
+                defaults: {
+                    userId: req.user.id,
+                    platform: 'youtube',
+                    videoId,
+                    commentId: spam.commentId,
+                    authorName: spam.authorName || 'Unknown',
+                    authorAvatar: spam.authorAvatar,
+                    commentText: spam.text,
+                    keywords: [],
+                    confidence: spam.analysis.confidence,
+                    status: 'pending'
+                }
+            });
+
+            if (created) newDetectionsCount++;
+        }
+
+        // Log activity if new detections were created
+        if (newDetectionsCount > 0) {
+            await ActivityLog.create({
+                userId: req.user.id,
+                action: 'scan',
+                targetType: 'video',
+                metadata: {
+                    videoId,
+                    totalComments: commentsWithAnalysis.length,
+                    spamDetected: spamComments.length,
+                    newDetections: newDetectionsCount
+                }
+            });
+        }
+
+        res.json({
+            success: true,
+            data: {
+                comments: commentsWithAnalysis,
+                nextPageToken: result.nextPageToken,
+                totalResults: result.totalResults,
+                batchStats: prediction.batchStats,
+                newDetections: newDetectionsCount
+            }
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
+ * @desc    Scan video comments for spam (with chunked batch processing)
  * @route   POST /api/youtube/scan/:videoId
  * @access  Private
  */
@@ -249,44 +430,54 @@ const scanVideoComments = async (req, res, next) => {
         // Fetch all comments
         const comments = await youtubeService.getAllComments(videoId, limit);
 
-        // Analyze each comment
+        // Batch predict with chunking (50 comments per chunk)
+        const texts = comments.map(c => c.text);
+        const prediction = await spamPredictor.predictBatchChunked(texts, BATCH_CHUNK_SIZE);
+
+        // Process results
         const spamDetections = [];
         const nonSpam = [];
 
-        for (const comment of comments) {
-            const analysis = analyzeText(comment.text);
+        prediction.results.forEach((analysis, index) => {
+            const comment = comments[index];
 
             if (analysis.isSpam) {
-                // Create detection record
-                const detection = await Detection.create({
-                    userId: req.user.id,
-                    platform: 'youtube',
-                    videoId,
-                    commentId: comment.commentId,
-                    authorName: comment.authorName,
-                    authorAvatar: comment.authorAvatar,
-                    commentText: comment.text,
-                    keywords: analysis.keywords,
-                    confidence: analysis.confidence,
-                    status: req.user.autoPilot && analysis.confidence >= 80 ? 'deleted' : 'pending'
-                });
-
-                // If auto-pilot and high confidence, delete on YouTube
-                if (req.user.autoPilot && analysis.confidence >= 80) {
-                    try {
-                        await youtubeService.deleteComment(comment.commentId);
-                    } catch (deleteError) {
-                        console.error('Failed to delete comment:', deleteError.message);
-                    }
-                }
-
                 spamDetections.push({
                     ...comment,
-                    detection: detection.toJSON(),
                     analysis
                 });
             } else {
                 nonSpam.push(comment);
+            }
+        });
+
+        // Create detection records for spam comments
+        const detections = await Promise.all(
+            spamDetections.map(spam =>
+                Detection.create({
+                    userId: req.user.id,
+                    platform: 'youtube',
+                    videoId,
+                    commentId: spam.commentId,
+                    authorName: spam.authorName,
+                    authorAvatar: spam.authorAvatar,
+                    commentText: spam.text,
+                    keywords: [],
+                    confidence: spam.analysis.confidence,
+                    status: req.user.autoPilot && spam.analysis.confidence >= 80 ? 'deleted' : 'pending'
+                })
+            )
+        );
+
+        // If auto-pilot and high confidence, delete on YouTube
+        if (req.user.autoPilot) {
+            const highConfidenceSpam = spamDetections.filter(s => s.analysis.confidence >= 80);
+            for (const spam of highConfidenceSpam) {
+                try {
+                    await youtubeService.deleteComment(spam.commentId);
+                } catch (deleteError) {
+                    console.error('Failed to delete comment:', deleteError.message);
+                }
             }
         }
 
@@ -311,12 +502,14 @@ const scanVideoComments = async (req, res, next) => {
                 spamDetected: spamDetections.length,
                 autoDeleted: req.user.autoPilot ?
                     spamDetections.filter(s => s.analysis.confidence >= 80).length : 0,
-                detections: spamDetections.map(s => ({
-                    id: s.detection.id,
+                batchStats: prediction.batchStats,
+                detections: spamDetections.map((s, i) => ({
+                    id: detections[i]?.id,
                     authorName: s.authorName,
                     text: s.text.substring(0, 100) + (s.text.length > 100 ? '...' : ''),
                     confidence: s.analysis.confidence,
-                    status: s.detection.status
+                    label: s.analysis.label,
+                    status: detections[i]?.status
                 }))
             }
         });
@@ -365,6 +558,84 @@ const deleteComment = async (req, res, next) => {
 };
 
 /**
+ * @desc    Mark comment as spam on YouTube
+ * @route   POST /api/youtube/comments/:commentId/spam
+ * @access  Private
+ */
+const markCommentAsSpam = async (req, res, next) => {
+    try {
+        const { commentId } = req.params;
+
+        const platform = await Platform.findOne({
+            where: { userId: req.user.id, type: 'youtube', isActive: true }
+        });
+
+        if (!platform) {
+            return res.status(404).json({
+                success: false,
+                message: 'YouTube not connected'
+            });
+        }
+
+        await setupCredentials(platform);
+
+        await youtubeService.markAsSpam(commentId);
+
+        // Update detection status if exists
+        await Detection.update(
+            { status: 'deleted' },
+            { where: { commentId, userId: req.user.id } }
+        );
+
+        res.json({
+            success: true,
+            message: 'Comment marked as spam on YouTube'
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
+ * @desc    Ban a user on YouTube (hide all their comments)
+ * @route   POST /api/youtube/comments/:commentId/ban
+ * @access  Private
+ */
+const banUser = async (req, res, next) => {
+    try {
+        const { commentId } = req.params;
+
+        const platform = await Platform.findOne({
+            where: { userId: req.user.id, type: 'youtube', isActive: true }
+        });
+
+        if (!platform) {
+            return res.status(404).json({
+                success: false,
+                message: 'YouTube not connected'
+            });
+        }
+
+        await setupCredentials(platform);
+
+        await youtubeService.banUser(platform.channelId, commentId);
+
+        // Update detection status if exists
+        await Detection.update(
+            { status: 'banned' },
+            { where: { commentId, userId: req.user.id } }
+        );
+
+        res.json({
+            success: true,
+            message: 'User banned on YouTube'
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+/**
  * Helper: Setup YouTube credentials with refresh
  */
 async function setupCredentials(platform) {
@@ -395,6 +666,9 @@ module.exports = {
     getChannel,
     getVideos,
     getComments,
+    getCommentsWithAnalysis,
     scanVideoComments,
-    deleteComment
+    deleteComment,
+    markCommentAsSpam,
+    banUser
 };

@@ -146,6 +146,12 @@ export const youtubeApi = {
         return apiRequest(`/youtube/comments/${videoId}?${params}`);
     },
 
+    getCommentsWithAnalysis: (videoId: string, pageToken?: string, limit = 50) => {
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (pageToken) params.append('pageToken', pageToken);
+        return apiRequest(`/youtube/comments/${videoId}/analyze?${params}`);
+    },
+
     scanVideo: (videoId: string, limit = 200) =>
         apiRequest(`/youtube/scan/${videoId}`, {
             method: 'POST',
@@ -154,10 +160,15 @@ export const youtubeApi = {
 
     deleteComment: (commentId: string) =>
         apiRequest(`/youtube/comments/${commentId}`, { method: 'DELETE' }),
+
+    markAsSpam: (commentId: string) =>
+        apiRequest(`/youtube/comments/${commentId}/spam`, { method: 'POST' }),
+
+    banUser: (commentId: string) =>
+        apiRequest(`/youtube/comments/${commentId}/ban`, { method: 'POST' }),
 };
 
 // Auth helpers
 export const setToken = (token: string) => localStorage.setItem('token', token);
 export const removeToken = () => localStorage.removeItem('token');
 export const isAuthenticated = () => !!getToken();
-

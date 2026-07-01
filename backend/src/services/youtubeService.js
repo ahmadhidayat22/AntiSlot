@@ -144,7 +144,7 @@ class YouTubeService {
             comments: response.data.items.map(item => {
                 const comment = item.snippet.topLevelComment.snippet;
                 return {
-                    commentId: item.id,
+                    commentId: item.snippet.topLevelComment.id,
                     authorName: comment.authorDisplayName,
                     authorAvatar: comment.authorProfileImageUrl,
                     text: comment.textOriginal,
@@ -163,7 +163,12 @@ class YouTubeService {
      */
     async deleteComment(commentId) {
         const youtube = this.getYouTube();
-        await youtube.comments.delete({ id: commentId });
+        // Using setModerationStatus('rejected') is the official way for channel owners 
+        // to hide/remove comments from others, avoiding 'invalid input' errors.
+        await youtube.comments.setModerationStatus({
+            id: commentId,
+            moderationStatus: 'rejected'
+        });
         return true;
     }
 
@@ -180,12 +185,12 @@ class YouTubeService {
     /**
      * Ban a user (hide their comments)
      * @param {string} channelId - Your channel ID
-     * @param {string} banAuthorChannelId - Channel ID of user to ban
+     * @param {string} commentId - Comment ID of the user to ban
      */
-    async banUser(channelId, banAuthorChannelId) {
+    async banUser(channelId, commentId) {
         const youtube = this.getYouTube();
         await youtube.comments.setModerationStatus({
-            id: banAuthorChannelId,
+            id: commentId,
             moderationStatus: 'rejected',
             banAuthor: true
         });

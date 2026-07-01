@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Play, Search, ScanSearch, CheckCircle, AlertCircle, Loader2, Youtube } from "lucide-react";
+import { Play, Search, ScanSearch, CheckCircle, AlertCircle, Loader2, Youtube, MessageSquare } from "lucide-react";
 import { DashboardLayout } from "@/components/dashboard";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -151,7 +151,8 @@ export default function YouTubeVideos() {
                                 animate={{ opacity: 1, y: 0 }}
                                 transition={{ delay: index * 0.05 }}
                             >
-                                <Card className="bg-dark-gray/50 border-dark-gray-light overflow-hidden hover:border-cyber-blue/30 transition-colors">
+                                <Card className="bg-dark-gray/50 border-dark-gray-light overflow-hidden hover:border-cyber-blue/30 transition-colors cursor-pointer"
+                                    onClick={() => navigate(`/dashboard/youtube/${video.videoId}`)}>
                                     {/* Thumbnail */}
                                     <div className="relative aspect-video">
                                         <img
@@ -160,6 +161,11 @@ export default function YouTubeVideos() {
                                             className="w-full h-full object-cover"
                                         />
                                         <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+
+                                        {/* Hover overlay */}
+                                        <div className="absolute inset-0 bg-cyber-blue/0 hover:bg-cyber-blue/10 transition-colors flex items-center justify-center opacity-0 hover:opacity-100">
+                                            <MessageSquare className="w-8 h-8 text-white drop-shadow-lg" />
+                                        </div>
 
                                         {/* Scan Result Badge */}
                                         {scanResults[video.videoId] && (
@@ -206,32 +212,28 @@ export default function YouTubeVideos() {
                                             </div>
                                         )}
 
-                                        {/* Scan Button */}
-                                        <Button
-                                            className={`w-full ${scanResults[video.videoId]
-                                                    ? "btn-cyber-outline"
-                                                    : "btn-cyber"
-                                                }`}
-                                            onClick={() => handleScanVideo(video.videoId)}
-                                            disabled={scanning === video.videoId}
-                                        >
-                                            {scanning === video.videoId ? (
-                                                <>
-                                                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                                                    Scanning...
-                                                </>
-                                            ) : scanResults[video.videoId] ? (
-                                                <>
-                                                    <ScanSearch className="w-4 h-4 mr-2" />
-                                                    Scan Again
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <ScanSearch className="w-4 h-4 mr-2" />
-                                                    Scan Comments
-                                                </>
-                                            )}
-                                        </Button>
+                                        {/* Action Buttons */}
+                                        <div className="flex gap-2">
+                                            <Button
+                                                className="flex-1 btn-cyber"
+                                                onClick={(e) => { e.stopPropagation(); navigate(`/dashboard/youtube/${video.videoId}`); }}
+                                            >
+                                                <MessageSquare className="w-4 h-4 mr-2" />
+                                                Comments
+                                            </Button>
+                                            <Button
+                                                variant="outline"
+                                                className="border-dark-gray-light hover:border-cyber-blue/30"
+                                                onClick={(e) => { e.stopPropagation(); handleScanVideo(video.videoId); }}
+                                                disabled={scanning === video.videoId}
+                                            >
+                                                {scanning === video.videoId ? (
+                                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                                ) : (
+                                                    <ScanSearch className="w-4 h-4" />
+                                                )}
+                                            </Button>
+                                        </div>
                                     </CardContent>
                                 </Card>
                             </motion.div>

@@ -1,5 +1,5 @@
 const { Detection, ActivityLog } = require('../models');
-const { analyzeText, batchAnalyze } = require('../services/spamAnalyzer');
+const spamPredictor = require('../services/spamPredictionService');
 
 // @desc    Analyze single comment
 // @route   POST /api/scan/analyze
@@ -15,7 +15,7 @@ const analyzeComment = async (req, res, next) => {
             });
         }
 
-        const analysis = analyzeText(text);
+        const analysis = await spamPredictor.predictSingle(text);
 
         // If spam detected, create detection record
         if (analysis.isSpam) {
@@ -27,7 +27,7 @@ const analyzeComment = async (req, res, next) => {
                 authorName: authorName || 'Unknown',
                 authorAvatar,
                 commentText: text,
-                keywords: analysis.keywords,
+                keywords: [],
                 confidence: analysis.confidence,
                 status: req.user.autoPilot ? 'deleted' : 'pending'
             });
@@ -74,8 +74,20 @@ const batchAnalyzeComments = async (req, res, next) => {
             });
         }
 
-        const results = batchAnalyze(comments);
-        const spamComments = results.filter(r => r.isSpam);
+        // Extract texts for batch prediction
+        const texts = comments.map(c => c.text || c.commentText);
+        const batchResult = await spamPredictor.predictBatchChunked(texts, 50);
+
+        // Map results back to comments and find spam
+        const spamComments = [];
+        batchResult.results.forEach((result, index) => {
+            if (result.isSpam) {
+                spamComments.push({
+                    ...comments[index],
+                    ...result
+                });
+            }
+        });
 
         // Create detection records for spam
         const detections = await Promise.all(
@@ -88,7 +100,7 @@ const batchAnalyzeComments = async (req, res, next) => {
                     authorName: spam.authorName || 'Unknown',
                     authorAvatar: spam.authorAvatar,
                     commentText: spam.text || spam.commentText,
-                    keywords: spam.keywords,
+                    keywords: [],
                     confidence: spam.confidence,
                     status: req.user.autoPilot ? 'deleted' : 'pending'
                 })
@@ -101,7 +113,8 @@ const batchAnalyzeComments = async (req, res, next) => {
                 total: comments.length,
                 spamDetected: spamComments.length,
                 autoDeleted: req.user.autoPilot ? spamComments.length : 0,
-                detections: detections.map(d => d.id)
+                detections: detections.map(d => d.id),
+                batchStats: batchResult.batchStats
             }
         });
     } catch (error) {

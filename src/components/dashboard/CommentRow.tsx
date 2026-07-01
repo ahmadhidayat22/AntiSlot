@@ -36,19 +36,35 @@ const platformColors = {
     instagram: "text-pink-500",
 };
 
+function escapeRegExp(string: string) {
+    return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function highlightKeywords(text: string, keywords: string[]): React.ReactNode {
-    if (!keywords.length) return text;
+    if (!text) return "";
+    if (!keywords || !Array.isArray(keywords) || keywords.length === 0) return text;
 
-    const pattern = new RegExp(`(${keywords.join("|")})`, "gi");
-    const parts = text.split(pattern);
+    const safeKeywords = keywords
+        .filter((k): k is string => typeof k === "string" && k.trim() !== "")
+        .map(escapeRegExp);
 
-    return parts.map((part, i) =>
-        keywords.some(k => k.toLowerCase() === part.toLowerCase()) ? (
-            <span key={i} className="keyword-highlight">{part}</span>
-        ) : (
-            part
-        )
-    );
+    if (safeKeywords.length === 0) return text;
+
+    try {
+        const pattern = new RegExp(`(${safeKeywords.join("|")})`, "gi");
+        const parts = text.split(pattern);
+
+        return parts.map((part, i) =>
+            keywords.some(k => typeof k === "string" && k.toLowerCase() === part.toLowerCase()) ? (
+                <span key={i} className="keyword-highlight">{part}</span>
+            ) : (
+                part
+            )
+        );
+    } catch (e) {
+        console.error("Error highlighting keywords:", e);
+        return text;
+    }
 }
 
 export function CommentRow({ detection, onKeep, onDelete, onBan }: CommentRowProps) {

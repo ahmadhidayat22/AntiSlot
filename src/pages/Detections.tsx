@@ -22,6 +22,9 @@ interface Detection {
     platform: string;
     createdAt: string;
 }
+function escapeRegExp(string: string) {
+    return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export default function Detections() {
     const [detections, setDetections] = useState<Detection[]>([]);
@@ -59,13 +62,31 @@ export default function Detections() {
         }
     };
 
-    const highlightKeywords = (text: string, keywords: string[]) => {
-        let result = text;
-        keywords.forEach(keyword => {
-            const regex = new RegExp(`(${keyword})`, 'gi');
-            result = result.replace(regex, '<mark class="keyword-highlight">$1</mark>');
-        });
-        return <span dangerouslySetInnerHTML={{ __html: result }} />;
+    const highlightKeywords = (text: string, keywords: string[]): React.ReactNode => {
+        if (!text) return "";
+        if (!keywords || !Array.isArray(keywords) || keywords.length === 0) return text;
+
+        const safeKeywords = keywords
+            .filter((k): k is string => typeof k === "string" && k.trim() !== "")
+            .map(escapeRegExp);
+
+        if (safeKeywords.length === 0) return text;
+
+        try {
+            const pattern = new RegExp(`(${safeKeywords.join("|")})`, "gi");
+            const parts = text.split(pattern);
+
+            return parts.map((part, i) =>
+                keywords.some(k => typeof k === "string" && k.toLowerCase() === part.toLowerCase()) ? (
+                    <span key={i} className="keyword-highlight">{part}</span>
+                ) : (
+                    part
+                )
+            );
+        } catch (e) {
+            console.error("Error highlighting keywords:", e);
+            return text;
+        }
     };
 
     const getStatusBadge = (status: string) => {

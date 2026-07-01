@@ -7,8 +7,11 @@ const {
     getChannel,
     getVideos,
     getComments,
+    getCommentsWithAnalysis,
     scanVideoComments,
-    deleteComment
+    deleteComment,
+    markCommentAsSpam,
+    banUser
 } = require('../controllers/youtubeController');
 
 // OAuth flow
@@ -23,7 +26,10 @@ router.get('/videos', protect, getVideos);
 
 // Comments
 router.get('/comments/:videoId', protect, getComments);
+router.get('/comments/:videoId/analyze', protect, getCommentsWithAnalysis);
 router.delete('/comments/:commentId', protect, deleteComment);
+router.post('/comments/:commentId/spam', protect, markCommentAsSpam);
+router.post('/comments/:commentId/ban', protect, banUser);
 
 // Scan
 router.post('/scan/:videoId', protect, scanVideoComments);
